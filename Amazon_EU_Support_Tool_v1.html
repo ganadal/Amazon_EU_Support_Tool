@@ -1,0 +1,412 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Agreement Processing Tool</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.4.168/pdf.min.mjs" type="module"></script>
+<script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
+<style>
+*{box-sizing:border-box}
+html,body{margin:0;padding:0;background:#fff;font-family:Arial,Helvetica,sans-serif;color:#000}
+.tool{width:96%;min-height:430px;margin:12px auto;border:2px solid #222;background:#c6c6c6;padding:22px 5% 40px}
+.title{height:52px;background:#5b5b5b;color:#fff;text-align:center;font-size:30px;font-weight:700;line-height:52px;margin-bottom:42px}
+.form-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);column-gap:65px;row-gap:25px;align-items:center}
+.field{min-width:0;display:grid;grid-template-columns:minmax(0,400px) 230px;column-gap:18px;align-items:center}
+.field label{min-width:0;font-size:18px;font-weight:700;white-space:nowrap}
+.field input[type=file]{display:block;width:230px;max-width:230px;height:36px;padding:5px 4px;background:#fff;border:1px solid #aaa;border-radius:2px;font-size:14px;overflow:hidden}
+.field input[type=file]::file-selector-button{margin-right:8px;padding:5px 10px;border:1px solid #999;background:#eee;color:#111;border-radius:2px;cursor:pointer}
+.field.output{grid-column:2;display:grid;grid-template-columns:minmax(0,1fr) 190px;column-gap:18px}
+.field.output input[type=text]{display:block;width:190px;height:36px;border:1px solid #777;background:#fff;padding:6px 8px;font-size:14px;border-radius:2px}
+.action{margin-top:65px}
+button{padding:7px 12px;border:1px solid #999;background:#aaa;color:#000;font-size:14px;font-weight:700;cursor:pointer;border-radius:2px}
+.status-wrap{margin-top:28px}.status-wrap label{font-size:18px;font-weight:700}
+#status{margin-top:7px;background:#222;color:#eee;padding:12px;min-height:100px;max-height:240px;overflow:auto;white-space:pre-wrap;font:13px Consolas,monospace}
+#downloads{margin-top:10px}#downloads a{display:inline-block;margin-right:10px;margin-bottom:8px;padding:8px 12px;background:#555;color:#fff;text-decoration:none;font-weight:700}
+@media(max-width:1200px){.form-grid{grid-template-columns:1fr}.field.output{grid-column:1}.action{margin-top:40px}}
+@media(max-width:700px){.tool{padding:15px}.title{font-size:23px}.field,.field.output{grid-template-columns:1fr;row-gap:7px}.field label{font-size:17px;white-space:normal}.field input[type=file],.field.output input[type=text]{width:250px;max-width:250px}}
+</style></head><body><div class="tool">
+<div class="title">Amazon EU Support Tool</div>
+<div class="form-grid">
+<div class="field"><label>1. Input PDF files</label><input id="pdfs" type="file" accept=".pdf" multiple></div>
+<div class="field output"><label>4. Output CSV name</label><input id="output" type="text" value="output file.csv"></div>
+<div class="field"><label>2. Vender Portal data CSV</label><input id="meta" type="file" accept=".csv"></div><div></div>
+<div class="field"><label>3. Agreement Type Mapping (Excel/CSV)</label><input id="mapping" type="file" accept=".xlsx,.xls,.csv"></div>
+</div><div class="action"><button id="run">Process Dataset</button></div>
+<div class="status-wrap"><label>Execution Status</label><div id="status">Ready.</div><div id="downloads"></div></div>
+</div>
+<script type="module">
+const pdfjs=await import("https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.4.168/pdf.min.mjs");
+pdfjs.GlobalWorkerOptions.workerSrc="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.4.168/pdf.worker.min.mjs";
+const DEFAULT=[["ALEXA","ALEXA"],["BD","BEST DEAL"],["BEST DEAL","BEST DEAL"],["BESTDEAL","BEST DEAL"],["BXGY","BXGY"],["ACCRUAL","JBP ACCRUAL"],["STRUCTURAL","JBP SOA ONGOING"],["BASE DEMAND SUPPORT","JBP SOA ONGOING"],["DEMAND ACTIVATION","JBP SOA ONGOING"],["WKZ","JBP SOA ONGOING"],["STUTZE","JBP SOA ONGOING"],["SOA","JBP SOA ONGOING"],["FUNDING","JBP SOA ONGOING"],["LIGHTNING DEAL","LIGHTNING DEAL"],["LD","LIGHTNING DEAL"],["LDS","LIGHTNING DEAL"],["LIGHTNINGDEALS","LIGHTNING DEAL"],["STUDENT","STUDENT"],["S&S","SUBSCRIBE AND SAVE"]];
+const $=id=>document.getElementById(id), log=s=>{$("status").textContent+=s+"\n"};
+function esc(s){return String(s??"").replace(/"/g,'""')}
+function csvParse(t){let a=[],r=[],c="",q=false;for(let i=0;i<t.length;i++){let x=t[i];if(x=='"'){if(q&&t[i+1]=='"'){c+='"';i++}else q=!q}else if(x==","&&!q){r.push(c);c=""}else if((x=="\n"||x=="\r")&&!q){if(x=="\r"&&t[i+1]=="\n")i++;r.push(c);if(r.some(v=>v!=""))a.push(r);r=[];c=""}else c+=x}if(c||r.length){r.push(c);a.push(r)}if(!a.length)return[];let h=a[0].map(x=>x.trim());return a.slice(1).map(r=>Object.fromEntries(h.map((x,i)=>[x,r[i]??""])));}
+function col(h,n){for(const x of n){let y=h.find(v=>v.toLowerCase()==x.toLowerCase());if(y)return y}for(const x of n){let z=x.toLowerCase().replace(/\W/g,"");let y=h.find(v=>v.toLowerCase().replace(/\W/g,"")==z);if(y)return y}return null}
+function val(r,h,n){let c=col(h,n);return c?String(r[c]??"").trim():""}
+function aid(t,f){let m=t.match(/Agreement\s*(?:#|ID|No|Number)?\s*[:.\-]?\s*(\d{6,12})/i)||t.match(/\b\d{7,10}\b/)||f.match(/\d{6,12}/);return m?m[1]||m[0]:f.replace(/\.pdf$/i,"")}
+function spec(t){t=t.toLowerCase();if(t.includes("may have been extended past the end date"))return"NetSales2";if(t.includes("excluding products that amazon return"))return"NetCustomerShipments";if(t.includes("customers returned to amazon"))return"NetCustomerShipments2";if(t.includes("promotional allowance"))return"Netsales";return""}
+function days(a,b){let x=new Date(a),y=new Date(b);return isNaN(x)||isNaN(y)?"":Math.abs(Math.round((y-x)/86400000))+" Days"}
+function sim(a,b){let A=[...a],B=[...b],d=Array(B.length+1).fill(0).map(()=>Array(A.length+1).fill(0));for(let i=1;i<=B.length;i++)for(let j=1;j<=A.length;j++)d[i][j]=B[i-1]==A[j-1]?d[i-1][j-1]+1:Math.max(d[i-1][j],d[i][j-1]);return 2*d[B.length][A.length]/(A.length+B.length||1)}
+function match(p,ids){let s=String(p??"").trim(),d=s.replace(/\D/g,"");for(let x of ids)if(s==String(x).trim())return x;for(let x of ids){let z=String(x).replace(/\D/g,"");if(d==z||(d.replace(/^0+|0+$/g,"")&&d.replace(/^0+|0+$/g,"")==z.replace(/^0+|0+$/g,"")))return x}let best=null,br=0;for(let x of ids){let r=sim(s,String(x).trim());if(r>br){br=r;best=x}}return br>=.8?best:null}
+function agtype(p,h,r){if(!p)return h=="No"?"OTHER":"SOA OTHER";let s=p.toUpperCase();for(let [k,d] of r){if(s.includes(k.toUpperCase()))return h=="No"&&d=="SOA OTHER"?"OTHER":d}return h=="No"?"OTHER":"SOA OTHER"}
+
+function cleanDiscount(v){
+  if(v===null||v===undefined||String(v).trim()==="")return["","",""];
+  let raw=String(v).trim(), pct=raw.includes("%");
+  let cleaned=raw.replace(/[€$£%]/g,"").replace(/\s/g,"").replace(/,/g,".");
+  let m=cleaned.match(/[-+]?\d*\.?\d+/);
+  if(!m)return[raw,"",""];
+  let n=Number(m[0]);
+  return pct?[raw,"",n]:[raw,n,""];
+}
+
+function groupPdfLines(items){
+  let groups=[];
+  for(let it of items){
+    let str=String(it.str??"").trim();
+    if(!str)continue;
+    let tr=it.transform||[];
+    let x=Number(tr[4]??0), y=Number(tr[5]??0);
+    let g=groups.find(z=>Math.abs(z.y-y)<=3);
+    if(!g){g={y,items:[]};groups.push(g)}
+    g.items.push({str,x,y,width:Number(it.width??0)});
+  }
+  groups.sort((a,b)=>b.y-a.y);
+  for(let g of groups)g.items.sort((a,b)=>a.x-b.x);
+  return groups;
+}
+
+function isLikelyAsin(s){
+  let x=String(s??"").trim().toUpperCase();
+  if(!/^[A-Z0-9]{10}$/.test(x))return false;
+  // Avoid table/status words such as AUTHORIZED, ELECTRONIC, TOOTHBRUSH, etc.
+  // Real product ASINs in the EU data are normally B0xxxxxxxx or numeric.
+  // Do not treat all-letter table/status words as ASINs.
+  if(/^[A-Z]+$/.test(x))return false;
+  return /^B0[A-Z0-9]{8}$/.test(x) || /^\d{10}$/.test(x) || /^[A-Z0-9]{10}$/.test(x) && /\d/.test(x);
+}
+
+function findAsinInLine(items,asinX=null){
+  let candidates=[];
+  for(let i=0;i<items.length;i++){
+    let raw=String(items[i].str??"").trim();
+    if(isLikelyAsin(raw))candidates.push({i,asin:raw.toUpperCase(),x:items[i].x});
+  }
+  if(!candidates.length)return null;
+  if(asinX!==null){
+    candidates.sort((a,b)=>Math.abs(a.x-asinX)-Math.abs(b.x-asinX));
+    if(Math.abs(candidates[0].x-asinX)<=90)return candidates[0];
+  }
+  return candidates[0];
+}
+
+function isDiscountToken(s){
+  let x=String(s??"").trim();
+  return /[%€$£]/.test(x) || /^[-+]?\d+(?:[.,]\d+)?$/.test(x);
+}
+
+function getColumnHeaderX(lines, patterns){
+  for(const g of lines){
+    for(const it of g.items){
+      const s=String(it.str??"").trim();
+      if(patterns.some(p=>p.test(s)))return it.x;
+    }
+  }
+  return null;
+}
+
+function collectDiscount(items,discountX){
+  if(discountX===null)return "";
+  let candidates=items.filter(x=>isDiscountToken(x.str) && x.x>=discountX-35 && x.x<=discountX+100);
+  if(!candidates.length)return "";
+  candidates.sort((a,b)=>a.x-b.x);
+  // Usually the PDF has the numeric value and the currency symbol as separate items.
+  return candidates.map(x=>String(x.str).trim()).join(" ").replace(/\s+/g," ").trim();
+}
+
+function extractProductName(items,asinItem,discountX){
+  let left=asinItem.x+(asinItem.width||0)+2;
+  let right=discountX!==null?discountX-4:Infinity;
+  let parts=items.filter(x=>x.x>=left && x.x<right)
+    .map(x=>String(x.str??"").trim()).filter(Boolean);
+  return parts.join(" ").replace(/\s+/g," ").trim();
+}
+
+function rowDiscountFallback(items,asinItem){
+  let candidates=items.filter(x=>x.x>asinItem.x && isDiscountToken(x.str));
+  if(!candidates.length)return "";
+  // Prefer the right-most numeric/currency value, which is normally the
+  // Discount column when the PDF header could not be detected.
+  candidates.sort((a,b)=>a.x-b.x);
+  let last=candidates[candidates.length-1];
+  let nearby=candidates.filter(x=>x.x>=last.x-35 && x.x<=last.x+70);
+  return nearby.map(x=>String(x.str??"").trim()).join(" ").replace(/\s+/g," ").trim();
+}
+
+
+function normalizeProductName(s){
+  return String(s||"").replace(/\s+/g," ").replace(/^(ASIN\s*Name|Product\s*Name|Name)\s*/i,"").trim();
+}
+
+function extractProductNameFromGroups(lines,startIndex,asinItem,discountX,asinX){
+  const left=asinItem.x+(asinItem.width||0)+2;
+  const right=discountX!==null?discountX-4:Infinity;
+  let parts=[];
+  // First use the ASIN's own line.
+  for(const it of lines[startIndex].items){
+    if(it.x>=left && it.x<right && !isLikelyAsin(it.str) && !isDiscountToken(it.str)) parts.push(it.str);
+  }
+  let result=normalizeProductName(parts.join(" "));
+  if(result) return result;
+
+  // Some PDFs wrap the product name onto the next text line while the
+  // ASIN and discount remain on the first line. Look ahead until the next ASIN.
+  for(let j=startIndex+1;j<Math.min(lines.length,startIndex+5);j++){
+    if(findAsinInLine(lines[j].items,asinX)) break;
+    const lineParts=lines[j].items
+      .filter(it=>it.x>=left && it.x<right && !isDiscountToken(it.str))
+      .map(it=>String(it.str||"").trim()).filter(Boolean);
+    if(lineParts.length){
+      const candidate=normalizeProductName(lineParts.join(" "));
+      if(candidate && !/^(discount|asin|asin name|product name)$/i.test(candidate)) parts.push(candidate);
+    }
+    // Once we reach a line containing a discount, don't continue into the next row.
+    if(lines[j].items.some(it=>isDiscountToken(it.str) && (discountX===null || Math.abs(it.x-discountX)<=120))) break;
+  }
+  return normalizeProductName(parts.join(" "));
+}
+
+function extractDiscountFromGroups(lines,startIndex,asinItem,discountX){
+  let raw=collectDiscount(lines[startIndex].items,discountX);
+  if(raw) return raw;
+  raw=rowDiscountFallback(lines[startIndex].items,asinItem);
+  if(raw) return raw;
+  // Discount can also be positioned on a continuation line.
+  for(let j=startIndex+1;j<Math.min(lines.length,startIndex+3);j++){
+    if(findAsinInLine(lines[j].items,null)) break;
+    let r=collectDiscount(lines[j].items,discountX);
+    if(!r) r=rowDiscountFallback(lines[j].items,asinItem);
+    if(r) return r;
+  }
+  return "";
+}
+
+async function pdf(file){
+  let doc=await pdfjs.getDocument({data:await file.arrayBuffer()}).promise;
+  let text="",rows=[],seen=new Set();
+
+  for(let n=1;n<=doc.numPages;n++){
+    let page=await doc.getPage(n);
+    let tc=await page.getTextContent();
+    let items=tc.items||[];
+    text+="\n"+items.map(x=>x.str).join(" ");
+
+    let lines=groupPdfLines(items);
+    // Find column positions independently. In the source PDFs the headers are
+    // not always on the same text item/line, so looking for all headers on one
+    // line causes ASIN Name and Discount to be missed.
+    let asinX=getColumnHeaderX(lines,[/^ASIN$/i]);
+    let discountX=getColumnHeaderX(lines,[/^Discount$/i,/^Discount\s*Value$/i]);
+    if(asinX===null){
+      let h=lines.flatMap(g=>g.items).find(x=>/\bASIN\b/i.test(x.str) && !/name/i.test(x.str));
+      if(h)asinX=h.x;
+    }
+    if(discountX===null){
+      let h=lines.flatMap(g=>g.items).find(x=>/discount/i.test(x.str));
+      if(h)discountX=h.x;
+    }
+
+    for(let li=0;li<lines.length;li++){
+      let g=lines[li];
+      let a=findAsinInLine(g.items,asinX);
+      if(!a||seen.has(a.asin))continue;
+
+      let asinItem=g.items[a.i];
+      let rawDiscount=extractDiscountFromGroups(lines,li,asinItem,discountX);
+      let productName=extractProductNameFromGroups(lines,li,asinItem,discountX,asinX);
+
+      // If the header position is unavailable, use the actual discount token
+      // as the right boundary for the product name.
+      if(!productName){
+        let di=null;
+        for(let j=li;j<Math.min(lines.length,li+4);j++){
+          if(findAsinInLine(lines[j].items,asinX) && j!==li) break;
+          di=lines[j].items.find(x=>x.str && rawDiscount.includes(String(x.str).trim()) && x.x>asinItem.x);
+          if(di)break;
+        }
+        if(di){
+          const left=asinItem.x+(asinItem.width||0)+2;
+          let pp=[];
+          for(let j=li;j<Math.min(lines.length,li+4);j++){
+            if(j!==li && findAsinInLine(lines[j].items,asinX))break;
+            pp.push(...lines[j].items.filter(x=>x.x>=left&&x.x<di.x&&!isDiscountToken(x.str)).map(x=>x.str));
+          }
+          productName=normalizeProductName(pp.join(" "));
+        }
+      }
+
+      let [rawDisc,cleanDisc,pctDisc]=cleanDiscount(rawDiscount);
+      seen.add(a.asin);
+      rows.push({
+        "PDF Filename":file.name,
+        "Agreement ID PDF":aid(text,file.name),
+        "ASIN":a.asin,
+        "ASIN Name":productName,
+        "Discount Raw":rawDisc,
+        "Discount Clean":cleanDisc,
+        "Discount Percentage":pctDisc,
+        "Has ASIN Table":"Yes",
+        "Agreement Specification":spec(text)
+      });
+    }
+  }
+
+  if(!rows.length)rows=[{
+    "PDF Filename":file.name,
+    "Agreement ID PDF":aid(text,file.name),
+    "ASIN":"",
+    "ASIN Name":"",
+    "Discount Raw":"",
+    "Discount Clean":"",
+    "Discount Percentage":"",
+    "Has ASIN Table":"No",
+    "Agreement Specification":spec(text)
+  }];
+  return rows;
+}
+
+$("run").onclick=async()=>{
+ let files=[...$("pdfs").files],mf=$("meta").files[0],mapf=$("mapping").files[0];
+ $("status").textContent="";$("downloads").innerHTML="";
+ if(!files.length||!mf){$("status").textContent="Select PDF(s) and Metadata CSV.";return}
+ try{
+  log("Loading metadata...");
+  let meta=csvParse(await mf.text()),h=Object.keys(meta[0]||{});
+  if(!h.length)throw new Error("Metadata CSV is empty or invalid.");
+  let idc=col(h,["Agreement-ID","Agreement ID","AgreementID","Agreement_ID","AgementID","ID","Agreement"])||h[0];
+  let ids=[...new Set(meta.map(x=>x[idc]).filter(Boolean))],rules=DEFAULT;
+  if(mapf&&mapf.name.toLowerCase().endsWith(".csv")){
+   let m=csvParse(await mapf.text()),mh=Object.keys(m[0]||{}),dc=col(mh,["Deal Type"]),kc=col(mh,["Promo Name","Keyword"]);
+   if(dc&&kc)rules=m.map(x=>[x[kc],x[dc]]).filter(x=>x[0]&&x[1]);
+  }
+
+  let all=[],statusRows=[],statusIndex=new Map();
+
+  for(let i=0;i<files.length;i++){
+   let f=files[i];log("Parsing "+f.name+"...");
+   try{
+    let rows=await pdf(f);
+    all.push(...rows);
+    let aid0=rows[0]?.["Agreement ID PDF"]||aid("",f.name);
+    statusIndex.set(f.name,statusRows.length);
+    statusRows.push({
+      "Timestamp":new Date().toLocaleString(),
+      "PDF Filename":f.name,
+      "Agreement ID":aid0,
+      "Status":"SUCCESS",
+      "Rows Generated":rows.length,
+      "Error Type":"",
+      "Details":"PDF processed successfully"
+    });
+    log("SUCCESS: "+f.name+" | "+rows.length+" row(s)");
+   }catch(e){
+    statusIndex.set(f.name,statusRows.length);
+    statusRows.push({
+      "Timestamp":new Date().toLocaleString(),
+      "PDF Filename":f.name,
+      "Agreement ID":aid("",f.name),
+      "Status":"ERROR",
+      "Rows Generated":0,
+      "Error Type":"PDF Processing Error",
+      "Details":e?.message||String(e)
+    });
+    log("ERROR: "+f.name+" | "+(e?.message||e));
+   }
+  }
+
+  let out=[];
+  let mismatchFiles=new Set();
+
+  for(const d of all){
+   let matchedId=match(d["Agreement ID PDF"],ids);
+   let mm=meta.find(x=>String(x[idc]).trim()==String(matchedId??"").trim());
+   if(!mm){
+    mismatchFiles.add(d["PDF Filename"]);
+    continue;
+   }
+
+   let r={...mm,...d},hh=Object.keys(r);
+   let e=val(r,hh,["Effective-date","Effective date","effective_date","Start Date","Start-date"]);
+   let x=val(r,hh,["Expiry-date","Expiry date","expiry_date","End Date","End-date"]);
+   let p=val(r,hh,["Promo Name","Promo-Name","Title","Campaign","Deal Name"]);
+
+   out.push({
+    "Row ID":"",
+    "Agreement Type":agtype(p,d["Has ASIN Table"],rules),
+    "Agreement-ID":val(r,hh,[idc,"Agreement-ID","Agreement ID","AgreementID"]),
+    "Effective-date":e,
+    "Expiry-date":x,
+    "Number of Days":days(e,x),
+    "Vendor-code":val(r,hh,["Vendor-code","Vendor code","Vender code","Vendor_ID","Vendor Code"]),
+    "Status":val(r,hh,["Status","starus","State"]),
+    "Promo Name":p,
+    "ASIN":d.ASIN,
+    "ASIN Name":d["ASIN Name"],
+    "Discount":d["Discount Raw"],
+    "Discount Clean":d["Discount Clean"],
+    "Discount Percentage":d["Discount Percentage"],
+    "Update":"",
+    "Has ASIN Table":d["Has ASIN Table"],
+    "Agreement Specification":d["Agreement Specification"],
+    "Agreement id from html":d["Agreement ID PDF"]
+   });
+  }
+
+  // Update the existing single status row for each mismatched PDF.
+  for(let fname of mismatchFiles){
+   let idx=statusIndex.get(fname);
+   if(idx===undefined)continue;
+   let d=all.find(x=>x["PDF Filename"]===fname);
+   let pdfId=d?.["Agreement ID PDF"]||aid("",fname);
+   statusRows[idx]={
+    ...statusRows[idx],
+    "Agreement ID":pdfId,
+    "Status":"ERROR",
+    "Rows Generated":0,
+    "Error Type":"Metadata CSV Mismatch / Not Found",
+    "Details":"Agreement ID from PDF was not found or matched in Vender Portal CSV"
+   };
+   log("ERROR: "+fname+" | Metadata CSV mismatch");
+  }
+
+  if(!out.length)throw new Error("No valid output rows were generated.");
+
+  let hs=Object.keys(out[0]);
+  let csv="\ufeff"+hs.join(",")+"\r\n"+out.map(r=>hs.map(h=>'"'+esc(r[h])+'"').join(",")).join("\r\n");
+  let u=URL.createObjectURL(new Blob([csv],{type:"text/csv;charset=utf-8"}));
+  let name=$("output").value||"output file.csv";
+  if(!name.toLowerCase().endsWith(".csv"))name+=".csv";
+  $("downloads").innerHTML='<a download="'+name+'" href="'+u+'">Download Output CSV</a>';
+
+  // Exactly one log record per input PDF. This removes duplicate Agreement IDs.
+  let uniqueLogs=[],seenLog=new Set();
+  for(let r of statusRows){
+   let key=String(r["PDF Filename"]);
+   if(seenLog.has(key))continue;
+   seenLog.add(key);
+   uniqueLogs.push(r);
+  }
+
+  let sh=["Timestamp","PDF Filename","Agreement ID","Status","Rows Generated","Error Type","Details"];
+  let scsv="\ufeff"+sh.join(",")+"\r\n"+uniqueLogs.map(r=>sh.map(h=>'"'+esc(r[h])+'"').join(",")).join("\r\n");
+  let su=URL.createObjectURL(new Blob([scsv],{type:"text/csv;charset=utf-8"}));
+  let sname=name.replace(/\.csv$/i,"")+"_error_log.csv";
+  $("downloads").innerHTML+='<a download="'+sname+'" href="'+su+'">Download Error Log</a>';
+
+  let bad=uniqueLogs.filter(r=>r.Status==="ERROR").length;
+  let good=uniqueLogs.filter(r=>r.Status==="SUCCESS").length;
+  log("--------------------------------");
+  log("Completed: "+files.length+" PDF(s)");
+  log("Output rows: "+out.length);
+  log("Successful PDF(s): "+good);
+  log("Failed/Mismatch: "+bad);
+  log("Error log contains one unique entry per PDF.");
+ }catch(e){log("ERROR: "+(e?.message||e));}
+};</script></body></html>
