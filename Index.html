@@ -19,7 +19,7 @@ button{padding:7px 12px;border:1px solid #999;background:#aaa;color:#000;font-si
 .status-wrap{margin-top:28px}.status-wrap label{font-size:18px;font-weight:700}
 #status{margin-top:7px;background:#222;color:#eee;padding:12px;min-height:100px;max-height:240px;overflow:auto;white-space:pre-wrap;font:13px Consolas,monospace}
 #downloads{margin-top:10px}#downloads a{display:inline-block;margin-right:10px;margin-bottom:8px;padding:8px 12px;background:#555;color:#fff;text-decoration:none;font-weight:700}
-@media(max-width:1200px){.form-grid{grid-template-columns:1fr}.field.output{grid-column:1}.action{margin-top:40px}}
+@media(max-width:1200px){.form-grid{grid-template-columns:1fr}.field.output{grid-column:1}.action{margin-top:40px} }
 @media(max-width:700px){.tool{padding:15px}.title{font-size:23px}.field,.field.output{grid-template-columns:1fr;row-gap:7px}.field label{font-size:17px;white-space:normal}.field input[type=file],.field.output input[type=text]{width:250px;max-width:250px}}
 </style></head><body><div class="tool">
 <div class="title">Amazon EU Support Tool</div>
@@ -45,7 +45,34 @@ function spec(t){t=t.toLowerCase();if(t.includes("may have been extended past th
 function days(a,b){let x=new Date(a),y=new Date(b);return isNaN(x)||isNaN(y)?"":Math.abs(Math.round((y-x)/86400000))+" Days"}
 function sim(a,b){let A=[...a],B=[...b],d=Array(B.length+1).fill(0).map(()=>Array(A.length+1).fill(0));for(let i=1;i<=B.length;i++)for(let j=1;j<=A.length;j++)d[i][j]=B[i-1]==A[j-1]?d[i-1][j-1]+1:Math.max(d[i-1][j],d[i][j-1]);return 2*d[B.length][A.length]/(A.length+B.length||1)}
 function match(p,ids){let s=String(p??"").trim(),d=s.replace(/\D/g,"");for(let x of ids)if(s==String(x).trim())return x;for(let x of ids){let z=String(x).replace(/\D/g,"");if(d==z||(d.replace(/^0+|0+$/g,"")&&d.replace(/^0+|0+$/g,"")==z.replace(/^0+|0+$/g,"")))return x}let best=null,br=0;for(let x of ids){let r=sim(s,String(x).trim());if(r>br){br=r;best=x}}return br>=.8?best:null}
-function agtype(p,h,r){if(!p)return h=="No"?"OTHER":"SOA OTHER";let s=p.toUpperCase();for(let [k,d] of r){if(s.includes(k.toUpperCase()))return h=="No"&&d=="SOA OTHER"?"OTHER":d}return h=="No"?"OTHER":"SOA OTHER"}
+
+function formatDateMDY(dateStr){
+  if(!dateStr)return"";
+  let d=new Date(dateStr);
+  if(isNaN(d))return dateStr;
+  let m=d.getMonth()+1;
+  let day=d.getDate();
+  let y=d.getFullYear();
+  return m+"/"+day+"/"+y;
+}
+
+function agtype(p, h, r){
+  // Clean promo name: replace non-alphanumeric with spaces, normalize whitespace, uppercase
+  let cleanedPromo = String(p || "").replace(/[^a-zA-Z0-9]/g, " ").replace(/\s+/g, " ").trim().toUpperCase();
+  
+  for(let [keyword, dealType] of r){
+    let kw = String(keyword || "").trim().toUpperCase();
+    if(!kw) continue;
+    let escapedK = kw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    let regex = new RegExp(`(^|[^A-Z0-9])${escapedK}(?=$|[^A-Z0-9])`, 'i');
+    if(regex.test(cleanedPromo)){
+      return dealType;
+    }
+  }
+  
+  // Fallback when keyword is not found based on Has ASIN Table priority
+  return (h === "Yes") ? "SOA OTHER" : "OTHER";
+}
 
 function cleanDiscount(v){
   if(v===null||v===undefined||String(v).trim()==="")return["","",""];
@@ -57,28 +84,29 @@ function cleanDiscount(v){
   return pct?[raw,"",n]:[raw,n,""];
 }
 
-function groupPdfLines(items){
-  let groups=[];
-  for(let it of items){
-    let str=String(it.str??"").trim();
-    if(!str)continue;
-    let tr=it.transform||[];
-    let x=Number(tr[4]??0), y=Number(tr[5]??0);
-    let g=groups.find(z=>Math.abs(z.y-y)<=3);
-    if(!g){g={y,items:[]};groups.push(g)}
-    g.items.push({str,x,y,width:Number(it.width??0)});
+// Improved grouping to avoid splitting wrapped lines into a new row
+function groupPdfLines(items, yTolerance = 8){
+  let groups = [];
+  for (let it of items) {
+    let str = String(it.str ?? "").trim();
+    if (!str) continue;
+    let tr = it.transform || [];
+    let x = Number(tr[4] ?? 0), y = Number(tr[5] ?? 0);
+    let g = groups.find(z => Math.abs(z.y - y) <= yTolerance);
+    if (!g) {
+      g = { y, items: [] };
+      groups.push(g);
+    }
+    g.items.push({ str, x, y, width: Number(it.width ?? 0) });
   }
-  groups.sort((a,b)=>b.y-a.y);
-  for(let g of groups)g.items.sort((a,b)=>a.x-b.x);
+  groups.sort((a, b) => b.y - a.y);
+  for (let g of groups) g.items.sort((a, b) => a.x - b.x);
   return groups;
 }
 
 function isLikelyAsin(s){
   let x=String(s??"").trim().toUpperCase();
   if(!/^[A-Z0-9]{10}$/.test(x))return false;
-  // Avoid table/status words such as AUTHORIZED, ELECTRONIC, TOOTHBRUSH, etc.
-  // Real product ASINs in the EU data are normally B0xxxxxxxx or numeric.
-  // Do not treat all-letter table/status words as ASINs.
   if(/^[A-Z]+$/.test(x))return false;
   return /^B0[A-Z0-9]{8}$/.test(x) || /^\d{10}$/.test(x) || /^[A-Z0-9]{10}$/.test(x) && /\d/.test(x);
 }
@@ -114,62 +142,69 @@ function getColumnHeaderX(lines, patterns){
 
 function collectDiscount(items,discountX){
   if(discountX===null)return "";
-  let candidates=items.filter(x=>isDiscountToken(x.str) && x.x>=discountX-35 && x.x<=discountX+100);
+  let candidates=items.filter(x=>isDiscountToken(x.str) && x.x>=discountX-35 && x.x<=discountX+140);
   if(!candidates.length)return "";
   candidates.sort((a,b)=>a.x-b.x);
-  // Usually the PDF has the numeric value and the currency symbol as separate items.
   return candidates.map(x=>String(x.str).trim()).join(" ").replace(/\s+/g," ").trim();
-}
-
-function extractProductName(items,asinItem,discountX){
-  let left=asinItem.x+(asinItem.width||0)+2;
-  let right=discountX!==null?discountX-4:Infinity;
-  let parts=items.filter(x=>x.x>=left && x.x<right)
-    .map(x=>String(x.str??"").trim()).filter(Boolean);
-  return parts.join(" ").replace(/\s+/g," ").trim();
 }
 
 function rowDiscountFallback(items,asinItem){
   let candidates=items.filter(x=>x.x>asinItem.x && isDiscountToken(x.str));
   if(!candidates.length)return "";
-  // Prefer the right-most numeric/currency value, which is normally the
-  // Discount column when the PDF header could not be detected.
   candidates.sort((a,b)=>a.x-b.x);
   let last=candidates[candidates.length-1];
   let nearby=candidates.filter(x=>x.x>=last.x-35 && x.x<=last.x+70);
-  return nearby.map(x=>String(x.str??"").trim()).join(" ").replace(/\s+/g," ").trim();
+  return nearby.map(x=>String(x.str).trim()).join(" ").replace(/\s+/g," ").trim();
 }
-
 
 function normalizeProductName(s){
   return String(s||"").replace(/\s+/g," ").replace(/^(ASIN\s*Name|Product\s*Name|Name)\s*/i,"").trim();
 }
 
-function extractProductNameFromGroups(lines,startIndex,asinItem,discountX,asinX){
-  const left=asinItem.x+(asinItem.width||0)+2;
-  const right=discountX!==null?discountX-4:Infinity;
-  let parts=[];
-  // First use the ASIN's own line.
-  for(const it of lines[startIndex].items){
-    if(it.x>=left && it.x<right && !isLikelyAsin(it.str) && !isDiscountToken(it.str)) parts.push(it.str);
-  }
-  let result=normalizeProductName(parts.join(" "));
-  if(result) return result;
+// Improved product name extraction: anchor to the ASIN row y and collect wrapped lines while they are vertically close.
+function extractProductNameFromGroups(lines, startIndex, asinItem, discountX, asinX) {
+  const left = asinItem.x + (asinItem.width || 0) + 2;
+  const right = (discountX !== null && discountX !== undefined) ? discountX - 4 : Infinity;
+  const asinRowY = lines[startIndex].y;
+  const V_TOL = 10; // vertical tolerance in px to consider a line as belonging to the same table row
+  const MAX_LINES = 8; // safety cap for continuation lines
 
-  // Some PDFs wrap the product name onto the next text line while the
-  // ASIN and discount remain on the first line. Look ahead until the next ASIN.
-  for(let j=startIndex+1;j<Math.min(lines.length,startIndex+5);j++){
-    if(findAsinInLine(lines[j].items,asinX)) break;
-    const lineParts=lines[j].items
-      .filter(it=>it.x>=left && it.x<right && !isDiscountToken(it.str))
-      .map(it=>String(it.str||"").trim()).filter(Boolean);
-    if(lineParts.length){
-      const candidate=normalizeProductName(lineParts.join(" "));
-      if(candidate && !/^(discount|asin|asin name|product name)$/i.test(candidate)) parts.push(candidate);
+  let parts = [];
+
+  // Collect from the starting line
+  for (const it of lines[startIndex].items) {
+    if (it.x >= left && it.x < right && !isLikelyAsin(it.str) && !isDiscountToken(it.str)) {
+      parts.push(it.str);
     }
-    // Once we reach a line containing a discount, don't continue into the next row.
-    if(lines[j].items.some(it=>isDiscountToken(it.str) && (discountX===null || Math.abs(it.x-discountX)<=120))) break;
   }
+
+  // Walk subsequent lines while they are vertically close to the asin row and not a new ASIN
+  let j = startIndex + 1;
+  let linesTaken = 0;
+  while (j < lines.length && linesTaken < MAX_LINES) {
+    const line = lines[j];
+    if (Math.abs(line.y - asinRowY) > V_TOL) break; // too far vertically -> different table row
+    // If this line contains an ASIN near the left column, it's the next product row -> stop
+    const nextAsin = findAsinInLine(line.items, asinX);
+    if (nextAsin && Math.abs(nextAsin.x - (asinX ?? asinItem.x)) < 40) break;
+
+    // Has a discount token on the line near the discount column? If so, include then stop.
+    const hasDiscountOnLine = line.items.some(it => isDiscountToken(it.str) && (discountX === null || Math.abs(it.x - discountX) <= 140));
+
+    let lineTextParts = [];
+    for (const it of line.items) {
+      if (it.x >= left && it.x < right && !isDiscountToken(it.str) && !isLikelyAsin(it.str)) {
+        lineTextParts.push(it.str);
+      }
+    }
+    const lineStr = lineTextParts.join(" ").trim();
+    if (lineStr) parts.push(lineStr);
+
+    linesTaken++;
+    if (hasDiscountOnLine) break;
+    j++;
+  }
+
   return normalizeProductName(parts.join(" "));
 }
 
@@ -178,8 +213,7 @@ function extractDiscountFromGroups(lines,startIndex,asinItem,discountX){
   if(raw) return raw;
   raw=rowDiscountFallback(lines[startIndex].items,asinItem);
   if(raw) return raw;
-  // Discount can also be positioned on a continuation line.
-  for(let j=startIndex+1;j<Math.min(lines.length,startIndex+3);j++){
+  for(let j=startIndex+1;j<Math.min(lines.length,startIndex+4);j++){
     if(findAsinInLine(lines[j].items,null)) break;
     let r=collectDiscount(lines[j].items,discountX);
     if(!r) r=rowDiscountFallback(lines[j].items,asinItem);
@@ -199,9 +233,6 @@ async function pdf(file){
     text+="\n"+items.map(x=>x.str).join(" ");
 
     let lines=groupPdfLines(items);
-    // Find column positions independently. In the source PDFs the headers are
-    // not always on the same text item/line, so looking for all headers on one
-    // line causes ASIN Name and Discount to be missed.
     let asinX=getColumnHeaderX(lines,[/^ASIN$/i]);
     let discountX=getColumnHeaderX(lines,[/^Discount$/i,/^Discount\s*Value$/i]);
     if(asinX===null){
@@ -222,11 +253,9 @@ async function pdf(file){
       let rawDiscount=extractDiscountFromGroups(lines,li,asinItem,discountX);
       let productName=extractProductNameFromGroups(lines,li,asinItem,discountX,asinX);
 
-      // If the header position is unavailable, use the actual discount token
-      // as the right boundary for the product name.
       if(!productName){
         let di=null;
-        for(let j=li;j<Math.min(lines.length,li+4);j++){
+        for(let j=li;j<Math.min(lines.length,li+5);j++){
           if(findAsinInLine(lines[j].items,asinX) && j!==li) break;
           di=lines[j].items.find(x=>x.str && rawDiscount.includes(String(x.str).trim()) && x.x>asinItem.x);
           if(di)break;
@@ -234,7 +263,7 @@ async function pdf(file){
         if(di){
           const left=asinItem.x+(asinItem.width||0)+2;
           let pp=[];
-          for(let j=li;j<Math.min(lines.length,li+4);j++){
+          for(let j=li;j<Math.min(lines.length,li+5);j++){
             if(j!==li && findAsinInLine(lines[j].items,asinX))break;
             pp.push(...lines[j].items.filter(x=>x.x>=left&&x.x<di.x&&!isDiscountToken(x.str)).map(x=>x.str));
           }
@@ -282,9 +311,21 @@ $("run").onclick=async()=>{
   if(!h.length)throw new Error("Metadata CSV is empty or invalid.");
   let idc=col(h,["Agreement-ID","Agreement ID","AgreementID","Agreement_ID","AgementID","ID","Agreement"])||h[0];
   let ids=[...new Set(meta.map(x=>x[idc]).filter(Boolean))],rules=DEFAULT;
-  if(mapf&&mapf.name.toLowerCase().endsWith(".csv")){
-   let m=csvParse(await mapf.text()),mh=Object.keys(m[0]||{}),dc=col(mh,["Deal Type"]),kc=col(mh,["Promo Name","Keyword"]);
-   if(dc&&kc)rules=m.map(x=>[x[kc],x[dc]]).filter(x=>x[0]&&x[1]);
+  if(mapf){
+   let mapText=await mapf.text();
+   let m=mapf.name.toLowerCase().endsWith(".csv")?csvParse(mapText):null;
+   // Supports excel sheets if sheetjs loaded
+   if(!m && typeof XLSX!=="undefined"){
+     let wb=XLSX.read(await mapf.arrayBuffer(),{type:"array"});
+     let ws=wb.Sheets[wb.SheetNames[0]];
+     m=XLSX.utils.sheet_to_json(ws,{defval:""});
+   }
+   if(m&&m.length){
+     let mh=Object.keys(m[0]||{});
+     let dc=col(mh,["Deal Type"]);
+     let kc=col(mh,["Promo Name","Keyword","Promo Name Keywords"]);
+     if(dc&&kc)rules=m.map(x=>[x[kc],x[dc]]).filter(x=>x[0]&&x[1]);
+   }
   }
 
   let all=[],statusRows=[],statusIndex=new Map();
@@ -297,7 +338,7 @@ $("run").onclick=async()=>{
     let aid0=rows[0]?.["Agreement ID PDF"]||aid("",f.name);
     statusIndex.set(f.name,statusRows.length);
     statusRows.push({
-      "Timestamp":new Date().toLocaleString(),
+      "Timestamp":formatDateMDY(new Date()) + " " + new Date().toLocaleTimeString(),
       "PDF Filename":f.name,
       "Agreement ID":aid0,
       "Status":"SUCCESS",
@@ -309,7 +350,7 @@ $("run").onclick=async()=>{
    }catch(e){
     statusIndex.set(f.name,statusRows.length);
     statusRows.push({
-      "Timestamp":new Date().toLocaleString(),
+      "Timestamp":formatDateMDY(new Date()) + " " + new Date().toLocaleTimeString(),
       "PDF Filename":f.name,
       "Agreement ID":aid("",f.name),
       "Status":"ERROR",
@@ -333,9 +374,11 @@ $("run").onclick=async()=>{
    }
 
    let r={...mm,...d},hh=Object.keys(r);
-   let e=val(r,hh,["Effective-date","Effective date","effective_date","Start Date","Start-date"]);
-   let x=val(r,hh,["Expiry-date","Expiry date","expiry_date","End Date","End-date"]);
-   let p=val(r,hh,["Promo Name","Promo-Name","Title","Campaign","Deal Name"]);
+   let rawE=val(r,hh,["Effective-date","Effective date","effective_date","Start Date","Start-date"]);
+   let rawX=val(r,hh,["Expiry-date","Expiry date","expiry_date","End Date","End-date"]);
+   let e=formatDateMDY(rawE);
+   let x=formatDateMDY(rawX);
+   let p=val(r,hh,["Promo Name","Promo-Name","Title","Campaign","Deal Name","Promo Name Tilte"]);
 
    out.push({
     "Row ID":"",
@@ -343,7 +386,7 @@ $("run").onclick=async()=>{
     "Agreement-ID":val(r,hh,[idc,"Agreement-ID","Agreement ID","AgreementID"]),
     "Effective-date":e,
     "Expiry-date":x,
-    "Number of Days":days(e,x),
+    "Number of Days":days(rawE,rawX),
     "Vendor-code":val(r,hh,["Vendor-code","Vendor code","Vender code","Vendor_ID","Vendor Code"]),
     "Status":val(r,hh,["Status","starus","State"]),
     "Promo Name":p,
@@ -359,7 +402,6 @@ $("run").onclick=async()=>{
    });
   }
 
-  // Update the existing single status row for each mismatched PDF.
   for(let fname of mismatchFiles){
    let idx=statusIndex.get(fname);
    if(idx===undefined)continue;
@@ -385,7 +427,6 @@ $("run").onclick=async()=>{
   if(!name.toLowerCase().endsWith(".csv"))name+=".csv";
   $("downloads").innerHTML='<a download="'+name+'" href="'+u+'">Download Output CSV</a>';
 
-  // Exactly one log record per input PDF. This removes duplicate Agreement IDs.
   let uniqueLogs=[],seenLog=new Set();
   for(let r of statusRows){
    let key=String(r["PDF Filename"]);
@@ -409,4 +450,5 @@ $("run").onclick=async()=>{
   log("Failed/Mismatch: "+bad);
   log("Error log contains one unique entry per PDF.");
  }catch(e){log("ERROR: "+(e?.message||e));}
-};</script></body></html>
+};
+</script></body></html>
